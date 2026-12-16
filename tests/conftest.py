@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 import httpx
 import pytest
 
+from sopan.frontier import Frontier
+
 
 @dataclass
 class Site:
@@ -62,3 +64,19 @@ class Site:
 @pytest.fixture
 def site() -> Site:
     return Site()
+
+
+@pytest.fixture(autouse=True)
+def close_frontiers(monkeypatch):
+    """Close every state database a test opens, so leaks show up as errors rather than noise."""
+    opened: list[Frontier] = []
+    original = Frontier.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        opened.append(self)
+
+    monkeypatch.setattr(Frontier, "__init__", init)
+    yield
+    for frontier in opened:
+        frontier.close()

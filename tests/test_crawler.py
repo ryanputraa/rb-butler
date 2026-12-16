@@ -1,10 +1,11 @@
+import asyncio
 import time
 
 import httpx
 import pytest
 
 from sopan import Crawler, Follow, Frontier
-from sopan.crawler import retry_after
+from sopan.crawler import Page, _Interrupted, retry_after
 
 
 def crawler(site, **kw):
@@ -130,9 +131,23 @@ async def test_network_errors_retry(site):
 async def test_unreachable_robots_means_no_crawling(site):
     site.pages["https://a.example/robots.txt"] = httpx.Response(503)
     site.html("https://a.example/", "hi")
-    stats = await crawler(site).run(["https://a.example/"])
+    c = crawler(site, max_retries=0)
+    stats = await c.run(["https://a.example/"])
     assert site.hits == ["https://a.example/robots.txt"]
-    assert stats.blocked_by_robots == 1
+    assert stats.errors == 1
+    assert c.frontier.rows("failed")[0]["note"] == "robots.txt answered HTTP 503"
+
+
+async def test_unreachable_robots_is_retried_not_treated_as_a_no(site, monkeypatch):
+    # A 503 on robots.txt used to mark every URL of the site "skipped" for good.
+    monkeypatch.setattr("sopan.robots.UNREACHABLE_TTL", 0.05)
+    site.sequence("https://a.example/robots.txt", httpx.Response(503), httpx.Response(404))
+    site.html("https://a.example/", "hi")
+    c = crawler(site)
+    stats = await c.run(["https://a.example/"])
+    assert site.hits == ["https://a.example/robots.txt", "https://a.example/robots.txt", "https://a.example/"]
+    assert stats.statuses == {200: 1}
+    assert stats.blocked_by_robots == 0
 
 
 async def test_nofollow_meta_header_and_rel(site):
@@ -265,3 +280,194 @@ def test_retry_after():
     assert retry_after("999999", default=7) == 3600
     assert retry_after("Wed, 21 Oct 2015 07:28:00 GMT", default=7) == 0
     assert retry_after("soon", default=7) == 7
+    future = time.strftime("%a, %d %b %Y %H:%M:%S -0000", time.gmtime(time.time() + 60))
+    assert 55 < retry_after(future, default=7) <= 60  # a "-0000" date is UTC, not local time
+
+
+async def test_http_and_https_on_one_host_share_its_pacing(site):
+    # Pacing used to be per origin, so http:// and https:// links doubled the load on one server.
+    site.latency = 0.02
+    links = "".join(f'<a href="{scheme}://a.example/{i}">{i}</a>' for i in range(4) for scheme in ("http", "https"))
+    site.html("https://a.example/", links)
+    for i in range(4):
+        site.html(f"http://a.example/{i}", "")
+        site.html(f"https://a.example/{i}", "")
+    stats = await crawler(site, concurrency=4).run(["https://a.example/"])
+    assert stats.fetched == 9
+    assert site.max_active["a.example"] == 1
+
+
+async def test_max_pages_counts_requests_not_urls_blocked_by_robots(site):
+    site.text("https://a.example/robots.txt", "User-agent: *\nDisallow: /private\n")
+    site.html("https://a.example/", "".join(f'<a href="/private/{i}">p</a>' for i in range(5)) + '<a href="/ok">ok</a>')
+    site.html("https://a.example/ok", "")
+    stats = await crawler(site, max_pages=2, concurrency=1).run(["https://a.example/"])
+    assert stats.fetched == 2
+    assert "https://a.example/ok" in site.hits
+    assert stats.blocked_by_robots == 5
+
+
+async def test_only_2xx_pages_reach_handlers(site):
+    site.pages["https://a.example/"] = httpx.Response(304)
+    site.pages["https://b.example/"] = httpx.Response(204)
+    c = crawler(site)
+    seen = []
+    c.route()(lambda page: seen.append(page.status))
+    stats = await c.run(["https://a.example/", "https://b.example/"])
+    assert seen == [204]
+    assert stats.statuses == {204: 1, 304: 1}
+    assert c.frontier.rows("done")[0]["note"] == "HTTP 304"
+
+
+async def test_a_seed_moving_between_www_and_the_bare_domain_stays_in_scope(site):
+    site.redirect("https://www.a.example/", "https://a.example/")
+    site.html("https://a.example/", '<a href="/about">about</a><a href="https://elsewhere.example/">x</a>')
+    site.html("https://a.example/about", "")
+    await crawler(site).run(["https://www.a.example/"])
+    assert "https://a.example/about" in site.hits
+    assert "https://elsewhere.example/" not in site.hits
+
+
+async def test_allowed_domains_match_in_either_spelling(site):
+    site.html("https://xn--bcher-kva.example/", '<a href="/b">b</a>')
+    site.html("https://xn--bcher-kva.example/b", "")
+    stats = await crawler(site, allowed_domains=["xn--bcher-kva.example"]).run(["https://bücher.example/"])
+    assert stats.fetched == 2
+    stats = await crawler(site, allowed_domains=["Bücher.example."]).run(["https://bücher.example/"])
+    assert stats.fetched == 2
+    with pytest.raises(ValueError):
+        crawler(site, allowed_domains=["not a domain"])
+
+
+async def test_unwanted_content_types_are_not_downloaded():
+    read = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            read.append(True)
+            yield b"%PDF-1.7 ..."
+
+    def handler(request):
+        if request.url.path == "/":
+            return httpx.Response(200, html='<a href="/report.pdf">report</a>')
+        if request.url.path == "/report.pdf":
+            return httpx.Response(200, headers={"content-type": "application/pdf"}, stream=Body())
+        return httpx.Response(404)
+
+    pages = []
+    c = Crawler(transport=httpx.MockTransport(handler), delay=0, content_types=["text/*"])
+    c.on_page(pages.append)
+    await c.run(["https://a.example/"])
+    pdf = pages[-1]
+    assert pdf.url == "https://a.example/report.pdf"
+    assert pdf.discarded and pdf.content == b""
+    assert read == []
+    assert c.frontier.rows("done")[-1]["note"] == "not downloaded: application/pdf"
+    assert c.wants("text/html") and not c.wants("image/png") and c.wants("")
+
+
+async def test_timeout_covers_the_whole_response():
+    # A server that drips its body never trips a per-read timeout; the total deadline catches it.
+    class Drip(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(100):
+                await asyncio.sleep(0.05)
+                yield b"."
+
+    def handler(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(200, headers={"content-type": "text/html"}, stream=Drip())
+
+    c = Crawler(transport=httpx.MockTransport(handler), delay=0, timeout=0.3, max_retries=0)
+    started = time.monotonic()
+    stats = await c.run(["https://a.example/"])
+    assert time.monotonic() - started < 2
+    assert stats.errors == 1
+    assert c.frontier.rows("failed")[0]["note"] == "TimeoutError"
+
+
+async def test_cancelling_a_crawl_puts_in_flight_urls_back():
+    started = asyncio.Event()
+
+    async def handler(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        started.set()
+        await asyncio.sleep(30)
+        return httpx.Response(200, html="slow")
+
+    c = Crawler(transport=httpx.MockTransport(handler), delay=0)
+    task = asyncio.create_task(c.run(["https://a.example/"]))
+    await asyncio.wait_for(started.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert c.frontier.stats()["in_progress"] == 0
+    assert c.frontier.claim().attempts == 1  # the cancelled try doesn't count
+
+
+async def test_stop_returns_promptly_while_a_host_backs_off(site):
+    site.html("https://a.example/", "")
+    c = crawler(site)
+    c.stop()  # before run: harmless
+    c.gate.back_off("a.example", 3600)  # as after a 503 with Retry-After: 3600
+    task = asyncio.create_task(c.run(["https://a.example/"]))
+    await asyncio.sleep(0.1)
+    c.stop()
+    await asyncio.wait_for(task, 2)
+    assert c.frontier.pending() == 1
+
+
+async def test_stop_abandons_a_wait_for_the_host():
+    c = Crawler(delay=0)
+    c._stopping = asyncio.Event()
+    c.gate.back_off("a.example", 3600)
+
+    async def wait_for_turn():
+        async with c.gate.slot("a.example", 0):
+            pass
+
+    task = asyncio.create_task(wait_for_turn())
+    await asyncio.sleep(0.01)
+    c.stop()
+    with pytest.raises(_Interrupted):
+        await asyncio.wait_for(task, 1)
+    c.close()
+
+
+def test_charset_detection():
+    def page(content, content_type="text/html"):
+        return Page("https://e.com/", "https://e.com/", 200, httpx.Headers({"content-type": content_type}), content, 0)
+
+    assert page("café".encode("cp1252"), 'text/html; charset="windows-1252"').text == "café"
+    assert page(b'<meta charset="windows-1252"><p>caf\xe9').text.endswith("café")
+    assert page(b'<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">\xe9').text.endswith("é")
+    assert page("\ufeffcafé".encode("utf-8"), "text/html; charset=iso-8859-1").text == "café"  # the BOM wins
+    assert page("café".encode("utf-16"), "text/plain").text == "café"
+    assert page(b"caf\xc3\xa9", "text/html; charset=no-such-codec").text == "café"
+    assert page(b'{"a": 1}', "application/json").json() == {"a": 1}
+
+
+def test_x_robots_tag_for_another_crawler_does_not_apply():
+    def page(*values):
+        headers = httpx.Headers([("content-type", "text/html")] + [("x-robots-tag", v) for v in values])
+        return Page("https://e.com/", "https://e.com/", 200, headers, b"", 0, _agent_token="sopan")
+
+    assert not page("otherbot: nofollow").nofollow
+    assert page("sopan: nofollow").nofollow
+    assert page("noindex, nofollow").nofollow
+    assert page("otherbot: noindex", "none").nofollow
+    assert page("unavailable_after: 25 Jun 2010 15:00:00 PST").robots == {"unavailable_after: 25 jun 2010 15:00:00 pst"}
+    assert not page("noneditable").nofollow
+
+
+async def test_close_and_context_manager(tmp_path):
+    with Crawler(state=tmp_path / "s.db") as c:
+        c.frontier.add("https://a.example/", 0)
+    with pytest.raises(Exception, match="closed"):
+        c.frontier.pending()
+    f = Frontier()
+    with Crawler(state=f):
+        pass
+    assert f.pending() == 0  # a Frontier passed in stays open

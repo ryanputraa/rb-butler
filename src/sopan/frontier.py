@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import TracebackType
 from typing import Any
 
+from .urls import host_of
 from .urls import origin as origin_of
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS urls (
     url        TEXT PRIMARY KEY,
     origin     TEXT NOT NULL,
+    host       TEXT NOT NULL DEFAULT '',
     depth      INTEGER NOT NULL,
     priority   INTEGER NOT NULL DEFAULT 0,
     state      TEXT NOT NULL DEFAULT 'pending',
@@ -30,6 +34,7 @@ CREATE INDEX IF NOT EXISTS urls_pending ON urls (state, priority DESC, depth, se
 """
 
 STATES = ("pending", "in_progress", "done", "failed", "skipped")
+COLUMNS = ("url", "depth", "state", "attempts", "status", "note", "parent", "updated_at")
 
 
 @dataclass(frozen=True)
@@ -45,18 +50,65 @@ class Frontier:
     """URL queue with de-duplication, priorities and retries.
 
     Order: higher ``priority`` first, then shallower ``depth``, then first-come.
+
+    One crawler should use a state file at a time: :meth:`resume` hands back everything another
+    process has in progress. Reading it from elsewhere while a crawl runs (``rows()``, ``stats()``,
+    the ``sqlite3`` shell) is fine.
     """
 
     def __init__(self, path: str | Path = ":memory:", *, clock: Callable[[], float] = time.time):
         self.clock = clock
-        self.db = sqlite3.connect(str(path), isolation_level=None)
+        self._depth = 0  # nesting of transaction()
+        self.db = sqlite3.connect(str(path), isolation_level=None, timeout=30)
         self.db.execute("PRAGMA journal_mode=WAL")
+        # In WAL mode NORMAL can lose the last few commits on power loss but never corrupts the
+        # file, and it doesn't wait for the disk on every queued link.
+        self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
+        self._migrate()
         (seq,) = self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM urls").fetchone()
-        self._seq = seq
+        self._seq: int = seq
+
+    def _migrate(self) -> None:
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(urls)")}
+        if "host" not in columns:  # state files from before pacing was per host
+            with self.transaction():
+                self.db.execute("ALTER TABLE urls ADD COLUMN host TEXT NOT NULL DEFAULT ''")
+                rows = self.db.execute("SELECT url FROM urls").fetchall()
+                self.db.executemany("UPDATE urls SET host = ? WHERE url = ?", [(host_of(u), u) for (u,) in rows])
 
     def close(self) -> None:
         self.db.close()
+
+    def __enter__(self) -> Frontier:
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        self.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Group writes into one commit (they nest; the outermost one commits)."""
+        if self._depth:
+            self._depth += 1
+            try:
+                yield
+            finally:
+                self._depth -= 1
+            return
+        self.db.execute("BEGIN IMMEDIATE")
+        self._depth = 1
+        try:
+            yield
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        else:
+            self.db.execute("COMMIT")
+        finally:
+            self._depth = 0
 
     def resume(self) -> int:
         """Put URLs left in progress by a crash or Ctrl-C back in the queue. Returns how many."""
@@ -67,36 +119,45 @@ class Frontier:
         """Queue ``url`` (already normalised). False when it was seen before."""
         self._seq += 1
         cur = self.db.execute(
-            "INSERT OR IGNORE INTO urls (url, origin, depth, priority, parent, seq, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (url, origin_of(url), depth, priority, parent, self._seq, self.clock()),
+            "INSERT OR IGNORE INTO urls (url, origin, host, depth, priority, parent, seq, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (url, origin_of(url), host_of(url), depth, priority, parent, self._seq, self.clock()),
         )
         return cur.rowcount == 1
 
     def add_many(self, urls: Iterable[str], depth: int, *, priority: int = 0, parent: str | None = None) -> int:
-        with self.db:
+        with self.transaction():
             return sum(self.add(u, depth, priority=priority, parent=parent) for u in urls)
 
     def seen(self, url: str) -> bool:
         return self.db.execute("SELECT 1 FROM urls WHERE url = ?", (url,)).fetchone() is not None
 
-    def claim(self, exclude_origins: Iterable[str] = ()) -> Entry | None:
-        """Take the next ready URL whose origin isn't in ``exclude_origins`` and mark it in progress."""
-        excluded = list(exclude_origins)
+    def claim(self, exclude_hosts: Iterable[str] = ()) -> Entry | None:
+        """Take the next ready URL whose host isn't in ``exclude_hosts`` and mark it in progress."""
+        excluded = list(exclude_hosts)
         marks = ",".join("?" * len(excluded))
-        where = "state = 'pending' AND not_before <= ?" + (f" AND origin NOT IN ({marks})" if excluded else "")
-        row = self.db.execute(
-            f"SELECT url, depth, priority, attempts, parent FROM urls WHERE {where}"
-            " ORDER BY priority DESC, depth, seq LIMIT 1",
-            (self.clock(), *excluded),
-        ).fetchone()
-        if row is None:
-            return None
-        self.db.execute(
-            "UPDATE urls SET state = 'in_progress', attempts = attempts + 1, updated_at = ? WHERE url = ?",
-            (self.clock(), row[0]),
-        )
+        where = "state = 'pending' AND not_before <= ?" + (f" AND host NOT IN ({marks})" if excluded else "")
+        with self.transaction():
+            row = self.db.execute(
+                f"SELECT url, depth, priority, attempts, parent FROM urls WHERE {where}"
+                " ORDER BY priority DESC, depth, seq LIMIT 1",
+                (self.clock(), *excluded),
+            ).fetchone()
+            if row is None:
+                return None
+            self.db.execute(
+                "UPDATE urls SET state = 'in_progress', attempts = attempts + 1, updated_at = ? WHERE url = ?",
+                (self.clock(), row[0]),
+            )
         return Entry(row[0], row[1], row[2], row[3] + 1, row[4])
+
+    def release(self, url: str) -> None:
+        """Hand back a claimed URL that was never requested, without counting the attempt."""
+        self.db.execute(
+            "UPDATE urls SET state = 'pending', attempts = MAX(attempts - 1, 0), updated_at = ?"
+            " WHERE url = ? AND state = 'in_progress'",
+            (self.clock(), url),
+        )
 
     def _finish(self, url: str, state: str, status: int | None, note: str | None) -> None:
         self.db.execute(
@@ -133,11 +194,15 @@ class Frontier:
         counts.update(self.db.execute("SELECT state, COUNT(*) FROM urls GROUP BY state").fetchall())
         return counts
 
-    def rows(self, state: str | None = None) -> list[dict[str, Any]]:
-        sql = "SELECT url, depth, state, attempts, status, note, parent FROM urls"
+    def iter_rows(self, state: str | None = None) -> Iterator[dict[str, Any]]:
+        """Every URL in the order it was queued, as a dict of :data:`COLUMNS`."""
+        sql = f"SELECT {', '.join(COLUMNS)} FROM urls"
         args: tuple[str, ...] = ()
         if state:
             sql += " WHERE state = ?"
             args = (state,)
-        cols = ("url", "depth", "state", "attempts", "status", "note", "parent")
-        return [dict(zip(cols, r, strict=True)) for r in self.db.execute(sql + " ORDER BY seq", args)]
+        for row in self.db.execute(sql + " ORDER BY seq", args):
+            yield dict(zip(COLUMNS, row, strict=True))
+
+    def rows(self, state: str | None = None) -> list[dict[str, Any]]:
+        return list(self.iter_rows(state))

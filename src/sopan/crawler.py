@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import email.utils
+import fnmatch
+import functools
 import inspect
+import json
 import logging
 import random
 import re
@@ -13,7 +17,9 @@ import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import UTC
 from pathlib import Path
+from types import TracebackType
 from typing import Any
 
 import httpx
@@ -23,7 +29,7 @@ from .frontier import Entry, Frontier
 from .html import HtmlDoc, parse_html
 from .politeness import HostGate
 from .robots import RobotsCache, product_token
-from .urls import host_matches, normalize, origin, path_and_query
+from .urls import host_matches, host_of, normalize, normalize_host, origin, path_and_query
 
 log = logging.getLogger("sopan")
 
@@ -31,6 +37,32 @@ DEFAULT_USER_AGENT = f"sopan/{__version__} (+https://github.com/ryanputraa/sopan
 REDIRECTS = {301, 302, 303, 307, 308}
 #: Never wait longer than this for one host, whatever Crawl-delay or Retry-After say.
 MAX_WAIT = 3600.0
+HTML_TYPES = ("text/html", "application/xhtml+xml")
+
+_CHARSET = re.compile(r"""charset\s*=\s*["']?([\w.:-]+)""", re.I)
+_META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([\w.:-]+)""", re.I)
+_BOMS = ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"))
+#: X-Robots-Tag directives, to tell "nofollow" from a "botname: nofollow" prefix.
+_ROBOTS_DIRECTIVES = {
+    "all",
+    "noindex",
+    "nofollow",
+    "none",
+    "noarchive",
+    "nosnippet",
+    "notranslate",
+    "noimageindex",
+    "nocache",
+    "indexifembedded",
+    "unavailable_after",
+    "max-snippet",
+    "max-image-preview",
+    "max-video-preview",
+}
+
+
+class _Interrupted(Exception):
+    """Raised inside a wait for a host when the crawl is asked to stop."""
 
 
 @dataclass(frozen=True)
@@ -43,7 +75,11 @@ class Follow:
 
 @dataclass
 class Page:
-    """A fetched response, as handlers see it."""
+    """A fetched response, as handlers see it.
+
+    ``discarded`` is True when the body wasn't downloaded because its content type isn't one the
+    crawler was asked for; ``truncated`` when it was cut off at ``max_bytes``.
+    """
 
     url: str
     final_url: str
@@ -52,8 +88,8 @@ class Page:
     content: bytes
     depth: int
     truncated: bool = False
+    discarded: bool = False
     _agent_token: str = ""
-    _html: HtmlDoc | None = field(default=None, repr=False)
 
     @property
     def content_type(self) -> str:
@@ -62,32 +98,68 @@ class Page:
 
     @property
     def is_html(self) -> bool:
-        return self.content_type in ("text/html", "application/xhtml+xml")
+        return self.content_type in HTML_TYPES
 
     @property
+    def encoding(self) -> str:
+        """The character set: a byte-order mark, then the Content-Type header, then a ``<meta>``
+        tag in the first kilobyte of an HTML page, then UTF-8."""
+        for bom, name in _BOMS:
+            if self.content.startswith(bom):
+                return name
+        match = _CHARSET.search(self.headers.get("content-type", ""))
+        if match is None and self.is_html:
+            meta = _META_CHARSET.search(self.content[:1024])
+            if meta:
+                return _codec(meta.group(1).decode("ascii"))
+        return _codec(match.group(1)) if match else "utf-8"
+
+    @functools.cached_property
     def text(self) -> str:
-        charset = "utf-8"
-        match = re.search(r"charset=([\w-]+)", self.headers.get("content-type", ""), re.I)
-        if match:
-            charset = match.group(1)
-        try:
-            return self.content.decode(charset, errors="replace")
-        except LookupError:
-            return self.content.decode("utf-8", errors="replace")
+        content = self.content
+        for bom, name in _BOMS:
+            if content.startswith(bom) and name == self.encoding:
+                content = content[len(bom) :]
+        return content.decode(self.encoding, errors="replace")
+
+    @functools.cached_property
+    def html(self) -> HtmlDoc:
+        return parse_html(self.text if self.is_html else "", self.final_url, self._agent_token)
 
     @property
-    def html(self) -> HtmlDoc:
-        if self._html is None:
-            self._html = parse_html(self.text if self.is_html else "", self.final_url, self._agent_token)
-        return self._html
+    def robots(self) -> frozenset[str]:
+        """Robots directives for this crawler from the X-Robots-Tag header and robots meta tags."""
+        directives = set(self.html.robots)
+        for value in self.headers.get_list("x-robots-tag"):
+            name, colon, rest = value.partition(":")
+            name = name.strip().lower()
+            if colon and name not in _ROBOTS_DIRECTIVES and " " not in name:
+                if name != self._agent_token:
+                    continue  # "otherbot: noindex" is for another crawler
+                value = rest
+            directives.update(t.strip().lower() for t in value.split(","))
+        directives.discard("")
+        return frozenset(directives)
+
+    @property
+    def nofollow(self) -> bool:
+        """True when the page asks crawlers not to follow its links."""
+        return bool({"nofollow", "none"} & self.robots)
 
     def json(self) -> Any:
-        import json
-
         return json.loads(self.content)
 
 
+def _codec(name: str) -> str:
+    try:
+        return codecs.lookup(name).name
+    except LookupError:
+        return "utf-8"
+
+
 Handler = Callable[[Page], Any]
+ItemSink = Callable[[dict[str, Any]], Any]
+PageSink = Callable[[Page], Any]
 
 
 @dataclass
@@ -131,10 +203,11 @@ class Crawler:
         max_pages: int | None = None,
         follow_links: bool = True,
         obey_nofollow: bool = True,
+        content_types: Iterable[str] | None = None,
         concurrency: int = 8,
         per_host: int = 1,
         delay: float = 1.0,
-        timeout: float = 20.0,
+        timeout: float = 30.0,
         max_bytes: int = 10 * 1024 * 1024,
         max_retries: int = 2,
         backoff: float = 5.0,
@@ -145,13 +218,19 @@ class Crawler:
             raise ValueError("a crawler should say who it is: set user_agent")
         self.user_agent = user_agent
         self.agent_token = product_token(user_agent)
-        self.allowed_domains = frozenset(d.lower().lstrip(".") for d in allowed_domains) if allowed_domains else None
+        self.allowed_domains: frozenset[str] | None = None
+        if allowed_domains is not None:
+            domains = {normalize_host(d.strip().lstrip(".")) for d in allowed_domains}
+            if None in domains:
+                raise ValueError(f"not a domain name: {sorted(d for d in allowed_domains)}")
+            self.allowed_domains = frozenset(d for d in domains if d) or None
         self.include = [re.compile(p) for p in include]
         self.exclude = [re.compile(p) for p in exclude]
         self.max_depth = max_depth
         self.max_pages = max_pages
         self.follow_links = follow_links
         self.obey_nofollow = obey_nofollow
+        self.content_types = tuple(t.strip().lower() for t in content_types) if content_types is not None else None
         self.concurrency = max(1, concurrency)
         self.delay = max(0.0, delay)
         self.timeout = timeout
@@ -159,16 +238,33 @@ class Crawler:
         self.max_retries = max_retries
         self.backoff = backoff
         self.transport = transport
-        self.gate = HostGate(per_host=per_host)
-        if isinstance(state, Frontier):
-            self.frontier = state
-        else:
-            self.frontier = Frontier(state or ":memory:")
+        self.gate = HostGate(per_host=per_host, sleep=self._sleep)
+        self._owns_frontier = not isinstance(state, Frontier)
+        self.frontier = state if isinstance(state, Frontier) else Frontier(state or ":memory:")
         self.stats = CrawlStats()
         self._routes: list[tuple[re.Pattern[str] | None, Handler]] = []
-        self._item_sinks: list[Callable[[dict[str, Any]], Any]] = []
-        self._page_sinks: list[Callable[[Page], Any]] = []
+        self._item_sinks: list[ItemSink] = []
+        self._page_sinks: list[PageSink] = []
         self._domains_from_seeds: set[str] = set()
+        self._stop = False
+        self._stopping: asyncio.Event | None = None
+        self._wake: asyncio.Event | None = None
+        self._robots: RobotsCache | None = None
+        self._requests = 0
+        self._inflight = 0
+
+    def close(self) -> None:
+        """Close the state file, unless it was passed in as a :class:`Frontier`."""
+        if self._owns_frontier:
+            self.frontier.close()
+
+    def __enter__(self) -> Crawler:
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        self.close()
 
     # -- registration --------------------------------------------------------------------------
 
@@ -181,11 +277,12 @@ class Crawler:
 
         return register
 
-    def on_item(self, fn: Callable[[dict[str, Any]], Any]) -> Callable[[dict[str, Any]], Any]:
+    def on_item(self, fn: ItemSink) -> ItemSink:
+        """Called with every item (dict) a handler yields."""
         self._item_sinks.append(fn)
         return fn
 
-    def on_page(self, fn: Callable[[Page], Any]) -> Callable[[Page], Any]:
+    def on_page(self, fn: PageSink) -> PageSink:
         """Called for every fetched page, whatever its status: for logs, audits and reports."""
         self._page_sinks.append(fn)
         return fn
@@ -195,9 +292,8 @@ class Crawler:
     def in_scope(self, url: str, depth: int) -> bool:
         if self.max_depth is not None and depth > self.max_depth:
             return False
-        host = httpx.URL(url).host
         domains = self.allowed_domains or frozenset(self._domains_from_seeds)
-        if domains and not host_matches(host, domains):
+        if domains and not host_matches(host_of(url), domains):
             return False
         if self.include and not any(p.search(url) for p in self.include):
             return False
@@ -206,6 +302,7 @@ class Crawler:
     def enqueue(
         self, url: str, depth: int, *, base: str | None = None, priority: int = 0, parent: str | None = None
     ) -> bool:
+        """Queue ``url`` if it is in scope and new. True when it was added."""
         target = normalize(url, base)
         if target is None:
             return False
@@ -214,20 +311,42 @@ class Crawler:
             return False
         return self.frontier.add(target, depth, priority=priority, parent=parent)
 
+    def wants(self, content_type: str) -> bool:
+        """Whether a body of this content type should be downloaded (see ``content_types``)."""
+        if self.content_types is None or not content_type:
+            return True
+        return any(fnmatch.fnmatchcase(content_type, pattern) for pattern in self.content_types)
+
     # -- running -------------------------------------------------------------------------------
 
     async def run(self, seeds: Iterable[str] = ()) -> CrawlStats:
+        """Crawl until the queue is empty, ``max_pages`` is reached or :meth:`stop` is called.
+
+        With a state file, URLs left in progress by an earlier run that was killed go back in the
+        queue first, and seeds that were already crawled are not crawled again.
+        """
         started = time.monotonic()
+        self._stop = False
+        self._stopping = asyncio.Event()
+        self._wake = asyncio.Event()
+        self._requests = 0
+        self._inflight = 0
         resumed = self.frontier.resume()
         if resumed:
             log.info("resuming: %d URLs were in progress", resumed)
+        normals = []
         for seed in seeds:
             normal = normalize(seed)
             if normal is None:
                 raise ValueError(f"not an http(s) URL: {seed}")
-            self._domains_from_seeds.add(httpx.URL(normal).host)
-            if self.in_scope(normal, 0):
-                self.frontier.add(normal, 0, priority=1)
+            normals.append(normal)
+            self._domains_from_seeds.add(host_of(normal))
+        with self.frontier.transaction():
+            for normal in normals:
+                if self.in_scope(normal, 0):
+                    self.frontier.add(normal, 0, priority=1)
+                else:
+                    log.warning("seed %s is outside the crawl's scope", normal)
         limits = httpx.Limits(max_connections=self.concurrency * 2, max_keepalive_connections=self.concurrency)
         async with httpx.AsyncClient(
             transport=self.transport,
@@ -238,29 +357,50 @@ class Crawler:
         ) as client:
             self._client = client
             self._robots = RobotsCache(client, self.user_agent)
-            self._inflight = 0
-            self._claimed = 0
-            self._wake = asyncio.Event()
-            self._stop = False
-            workers = [asyncio.create_task(self._worker(i)) for i in range(self.concurrency)]
+            workers = [asyncio.create_task(self._worker()) for _ in range(self.concurrency)]
             try:
                 await asyncio.gather(*workers)
             finally:
                 for w in workers:
                     w.cancel()
+                await asyncio.gather(*workers, return_exceptions=True)
         self.stats.elapsed = time.monotonic() - started
         return self.stats
 
     def stop(self) -> None:
-        """Finish the pages in flight and return from :meth:`run`; the frontier keeps the rest."""
-        self._stop = True
-        self._wake.set()
+        """Finish the requests in flight and return from :meth:`run`; the frontier keeps the rest.
 
-    async def _worker(self, n: int) -> None:
-        while not self._stop:
-            if self.max_pages is not None and self._claimed >= self.max_pages:
-                break
-            entry = self.frontier.claim(self.gate.busy())
+        Safe to call from a signal handler or a handler. URLs waiting for their host's turn are
+        put back in the queue rather than waited for.
+        """
+        self._stop = True
+        if self._stopping is not None:
+            self._stopping.set()
+        if self._wake is not None:
+            self._wake.set()
+
+    async def _sleep(self, seconds: float) -> None:
+        if self._stopping is None:  # pragma: no cover - the gate is only used inside run()
+            await asyncio.sleep(seconds)
+            return
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._stopping.wait(), timeout=seconds)
+            raise _Interrupted
+
+    def _budget_spent(self) -> bool:
+        return self.max_pages is not None and self._requests >= self.max_pages
+
+    def _busy_hosts(self) -> set[str]:
+        busy = self.gate.busy()
+        if self._robots is not None:
+            # While a host's robots.txt is being fetched, its other URLs would only queue up behind it.
+            busy |= {host_of(o) for o in self._robots.fetching()}
+        return busy
+
+    async def _worker(self) -> None:
+        assert self._wake is not None
+        while not self._stop and not self._budget_spent():
+            entry = self.frontier.claim(self._busy_hosts())
             if entry is None:
                 if self._inflight == 0 and self.frontier.pending() == 0:
                     self._stop = True
@@ -268,10 +408,14 @@ class Crawler:
                     break
                 await self._idle()
                 continue
-            self._claimed += 1
             self._inflight += 1
             try:
                 await self._visit(entry)
+            except _Interrupted:
+                self.frontier.release(entry.url)
+            except asyncio.CancelledError:
+                self.frontier.release(entry.url)  # cancelled before it finished: it goes back in the queue
+                raise
             except Exception as e:  # a bug in a handler shouldn't kill the crawl
                 log.exception("error on %s", entry.url)
                 self.stats.errors += 1
@@ -282,11 +426,12 @@ class Crawler:
 
     async def _idle(self) -> None:
         """Wait until something might be claimable: a page finished, a retry or a host came free."""
-        candidates = [t for t in (self.frontier.next_ready_at(),) if t is not None]
+        assert self._wake is not None
         wait = 1.0
-        if candidates:
-            wait = min(wait, max(0.0, candidates[0] - time.time()))
-        busy = [self.gate.ready_at(o) - time.monotonic() for o in self.gate.busy()]
+        ready = self.frontier.next_ready_at()
+        if ready is not None:
+            wait = min(wait, max(0.0, ready - time.time()))
+        busy = [self.gate.ready_at(h) - time.monotonic() for h in self.gate.busy()]
         if busy:
             wait = min(wait, max(0.0, min(busy)))
         self._wake.clear()
@@ -294,9 +439,16 @@ class Crawler:
             await asyncio.wait_for(self._wake.wait(), timeout=max(wait, 0.005))
 
     async def _visit(self, entry: Entry) -> None:
+        assert self._robots is not None
         url = entry.url
         home = origin(url)
         robots = await self._robots.get(home)
+        if robots.unreachable:
+            # Not a "no": the site couldn't say. Come back when robots.txt is due to be fetched again.
+            wait = self._robots.expires_in(home)
+            log.warning("%s: %s; will try again in %.0f s", home, robots.reason, wait)
+            self._retry_or_fail(entry, robots.reason or "robots.txt unreachable", None, wait)
+            return
         if not robots.can_fetch(self.user_agent, path_and_query(url)):
             self.stats.blocked_by_robots += 1
             self.frontier.skip(url, "robots.txt")
@@ -306,67 +458,93 @@ class Crawler:
         if crawl_delay is not None:
             delay = max(delay, min(crawl_delay, MAX_WAIT))
 
-        async with self.gate.slot(home, delay):
+        host = host_of(url)
+        async with self.gate.slot(host, delay):
+            if self._budget_spent() or self._stop:
+                self.frontier.release(url)
+                return
+            self._requests += 1
             try:
-                page = await self._fetch(url, entry.depth)
-            except httpx.HTTPError as e:
-                self._retry_or_fail(entry, f"{type(e).__name__}: {e}".rstrip(": "), None)
+                async with asyncio.timeout(self.timeout):
+                    page = await self._fetch(url, entry.depth)
+            except (httpx.HTTPError, TimeoutError) as e:
+                note = f"{type(e).__name__}: {e}".rstrip(": ") if str(e) else type(e).__name__
+                self._retry_or_fail(entry, note, None)
                 return
         self.stats.fetched += 1
         self.stats.statuses[page.status] += 1
         for sink in self._page_sinks:
             await _maybe_await(sink(page))
 
-        if page.status in REDIRECTS:
+        status = page.status
+        if status in REDIRECTS:
             location = page.headers.get("location")
-            self.frontier.done(url, page.status, f"redirect to {location}")
+            self.frontier.done(url, status, f"redirect to {location}")
             if location:
-                # The target goes through the same scope and robots checks as any other URL.
-                self.enqueue(location, entry.depth, base=url, priority=entry.priority, parent=url)
+                self._follow_redirect(entry, location)
             return
-        if page.status in (429, 503):
+        if status in (429, 503):
             wait = retry_after(page.headers.get("retry-after"), default=self.backoff * 2 ** (entry.attempts - 1))
-            self.gate.back_off(home, wait)
-            self._retry_or_fail(entry, f"HTTP {page.status}", page.status, wait)
+            self.gate.back_off(host, wait)
+            self._retry_or_fail(entry, f"HTTP {status}", status, wait)
             return
-        if page.status >= 500:
-            self._retry_or_fail(entry, f"HTTP {page.status}", page.status)
+        if status >= 500:
+            self._retry_or_fail(entry, f"HTTP {status}", status)
             return
-        if page.status >= 400:
-            self.frontier.done(url, page.status, f"HTTP {page.status}")
+        if not 200 <= status < 300:
+            self.frontier.done(url, status, f"HTTP {status}")
             return
 
-        self.gate.forgive(home)
-        self.frontier.done(url, page.status, "truncated" if page.truncated else None)
-        follow_page = self.follow_links and page.is_html and not (self.obey_nofollow and _nofollow(page))
-        if follow_page:
-            for link in page.html.links:
-                if self.obey_nofollow and link.nofollow:
-                    continue
-                self.enqueue(link.url, entry.depth + 1, parent=url)
+        self.gate.forgive(host)
+        if page.discarded:
+            self.frontier.done(url, status, f"not downloaded: {page.content_type}")
+            return
+        self.frontier.done(url, status, "truncated" if page.truncated else None)
+        if self.follow_links and page.is_html and not (self.obey_nofollow and page.nofollow):
+            with self.frontier.transaction():
+                for link in page.html.links:
+                    if not (self.obey_nofollow and link.nofollow):
+                        self.enqueue(link.url, entry.depth + 1, parent=url)
         await self._dispatch(page, entry)
+
+    def _follow_redirect(self, entry: Entry, location: str) -> None:
+        target = normalize(location, entry.url)
+        if target is None:
+            return
+        if entry.depth == 0 and self.allowed_domains is None:
+            # A seed that moves between example.com and www.example.com keeps its site in scope.
+            old, new = host_of(entry.url), host_of(target)
+            if old.removeprefix("www.") == new.removeprefix("www.") and new not in self._domains_from_seeds:
+                log.info("seed %s redirects to %s; following it there", entry.url, new)
+                self._domains_from_seeds.add(new)
+        # The target goes through the same scope and robots checks as any other URL.
+        self.enqueue(target, entry.depth, priority=entry.priority, parent=entry.url)
 
     async def _fetch(self, url: str, depth: int) -> Page:
         async with self._client.stream("GET", url) as response:
-            body = bytearray()
-            truncated = False
-            if response.status_code < 300:
-                async for chunk in response.aiter_bytes():
-                    body += chunk
-                    if len(body) > self.max_bytes:
-                        truncated = True
-                        del body[self.max_bytes :]
-                        break
-            return Page(
+            page = Page(
                 url=url,
                 final_url=str(response.url),
                 status=response.status_code,
                 headers=response.headers,
-                content=bytes(body),
+                content=b"",
                 depth=depth,
-                truncated=truncated,
                 _agent_token=self.agent_token,
             )
+            if not 200 <= response.status_code < 300:
+                return page
+            if not self.wants(page.content_type):
+                page.discarded = True
+                return page
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body += chunk
+                if len(body) > self.max_bytes:
+                    page.truncated = True
+                    del body[self.max_bytes :]
+                    break
+            page.content = bytes(body)
+            return page
 
     def _retry_or_fail(self, entry: Entry, note: str, status: int | None, wait: float | None = None) -> None:
         if entry.attempts > self.max_retries:
@@ -392,11 +570,6 @@ class Crawler:
                         await _maybe_await(sink(out))
                 elif out is not None:
                     raise TypeError(f"handlers yield dicts, URLs or Follow, not {type(out).__name__}")
-
-
-def _nofollow(page: Page) -> bool:
-    header = page.headers.get("x-robots-tag", "").lower()
-    return "nofollow" in header or "none" in header or page.html.nofollow
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -432,4 +605,6 @@ def retry_after(header: str | None, *, default: float) -> float:
         when = email.utils.parsedate_to_datetime(header)
     except (TypeError, ValueError):
         return default
+    if when.tzinfo is None:  # "-0000" parses as naive, but HTTP dates are always UTC
+        when = when.replace(tzinfo=UTC)
     return min(max(0.0, when.timestamp() - time.time()), MAX_WAIT)
