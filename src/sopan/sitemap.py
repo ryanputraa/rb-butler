@@ -194,7 +194,8 @@ async def _fetch(
                         _report(on_error, start, "larger than 50 MB")
                         return None
                 return bytes(body)
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
+            # httpx raises InvalidURL for a redirect to something like "mailto:", even unfollowed.
             _report(on_error, start, f"{type(e).__name__}: {e}".rstrip(": "))
             return None
     _report(on_error, start, "too many redirects")

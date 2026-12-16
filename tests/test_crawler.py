@@ -506,3 +506,58 @@ async def test_overlong_urls_are_not_queued(site):
     stats = await crawler(site).run(["https://a.example/"])
     assert stats.fetched == 2
     assert stats.out_of_scope == 1
+
+
+async def test_handlers_may_yield_plain_urls_and_nothing_else(site, caplog):
+    site.html("https://a.example/", "")
+    site.html("https://a.example/from-handler", "")
+    c = crawler(site, follow_links=False)
+
+    @c.route(r"/$")
+    def urls(page):
+        yield "/from-handler"
+        yield 42
+
+    stats = await c.run(["https://a.example/", "https://out.example/"])
+    assert "https://a.example/from-handler" in site.hits
+    assert stats.errors == 1
+    assert c.frontier.rows("failed")[0]["note"] == "TypeError: handlers yield dicts, URLs or Follow, not int"
+
+
+async def test_seeds_outside_the_scope_are_reported(site, caplog):
+    stats = await crawler(site, allowed_domains=["a.example"]).run(["https://b.example/"])
+    assert stats.fetched == 0
+    assert "seed https://b.example/ is outside the crawl's scope" in caplog.text
+
+
+async def test_resume_is_logged(site, tmp_path, caplog):
+    caplog.set_level("INFO", logger="sopan")
+    state = tmp_path / "s.db"
+    with Frontier(state) as f:
+        f.add("https://a.example/", 0)
+        f.claim()  # left in progress, as by a crash
+    site.html("https://a.example/", "")
+    stats = await crawler(site, state=state).run()
+    assert stats.fetched == 1
+    assert "resuming: 1 URLs were in progress" in caplog.text
+
+
+async def test_stop_from_a_handler_puts_waiting_urls_back(site):
+    site.html("https://a.example/", '<a href="/1">1</a><a href="/2">2</a>')
+    site.html("https://a.example/1", "")
+    site.html("https://a.example/2", "")
+    c = crawler(site, concurrency=1)
+    c.route(r"/$")(lambda page: c.stop())
+    stats = await c.run(["https://a.example/"])
+    assert stats.fetched == 1
+    assert c.frontier.pending() == 2
+
+
+async def test_a_redirect_httpx_cannot_parse_fails_quietly(site, caplog):
+    site.redirect("https://a.example/", "mailto:x@example.com")
+    c = crawler(site)
+    stats = await c.run(["https://a.example/"])
+    assert stats.errors == 1
+    assert c.frontier.rows("failed")[0]["note"].startswith("InvalidURL: ")
+    assert site.count("https://a.example/") == 1  # not retried
+    assert "Traceback" not in caplog.text

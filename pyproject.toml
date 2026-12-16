@@ -70,6 +70,7 @@ files = ["src"]
 
 [tool.coverage.run]
 source = ["sopan"]
+omit = ["*/sopan/__main__.py"]  # run in a subprocess by the tests
 branch = true
 
 [tool.coverage.report]

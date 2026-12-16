@@ -48,6 +48,7 @@ def test_normalize(raw, expected):
         "http://exa mple.com/",
         "http://[::1/",
         "http://@example.com/",
+        "http://exa\u2044mple.com/",  # not a valid internationalised name
     ],
 )
 def test_rejects(raw):

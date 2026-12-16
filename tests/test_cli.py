@@ -4,6 +4,8 @@ import io
 import json
 import os
 import signal
+import subprocess
+import sys
 import time
 
 import httpx
@@ -246,3 +248,66 @@ def test_second_ctrl_c_stops_at_once(site, tmp_path):
     assert "URLs that were in flight are queued again" in err
     code, out, _ = run(site, "export", str(state))
     assert json.loads(out)["state"] == "pending"
+
+
+def test_truncated_pages_are_marked(site):
+    site.html("https://a.example/", "x" * 20_000_000)
+    _, out, _ = run(site, "crawl", "https://a.example/", "-q")
+    assert json.loads(out)["truncated"] is True
+
+
+def test_sitemap_reader_reports_every_kind_of_failure(site, monkeypatch):
+    monkeypatch.setattr("sopan.sitemap.MAX_SITEMAP_BYTES", 500)
+    site.text(
+        "https://a.example/index.xml",
+        "<sitemapindex><sitemap><loc>/big.xml</loc></sitemap><sitemap><loc>/bad.xml</loc></sitemap>"
+        "<sitemap><loc>/odd-redirect</loc></sitemap><sitemap><loc>/bad-redirect</loc></sitemap>"
+        "<sitemap><loc>/loop</loc></sitemap></sitemapindex>",
+    )
+    site.text("https://a.example/big.xml", "<urlset>" + " " * 1000 + "</urlset>")
+    site.text("https://a.example/bad.xml", "<urlset><url>")
+    site.redirect("https://a.example/odd-redirect", "ftp://a.example/s.xml")
+    site.redirect("https://a.example/bad-redirect", "mailto:x@example.com")
+    site.redirect("https://a.example/loop", "/loop?again")
+    site.redirect("https://a.example/loop?again", "/loop")
+    _, _, err = run(site, "sitemap", "https://a.example/index.xml", "--delay", "0")
+    assert "https://a.example/big.xml: larger than 50 MB" in err
+    assert "https://a.example/bad.xml: not XML" in err
+    assert "https://a.example/odd-redirect: redirect to ftp://a.example/s.xml" in err
+    assert "https://a.example/bad-redirect: InvalidURL" in err
+    assert "https://a.example/loop: too many redirects" in err
+
+
+async def test_read_sitemaps_skips_bad_start_urls_and_network_errors(site):
+    from sopan.sitemap import read_sitemaps
+
+    errors = []
+    original = site.handle
+
+    async def handle(request):
+        if request.url.path == "/down.xml":
+            raise httpx.ReadError("reset", request=request)
+        return await original(request)
+
+    site.handle = handle
+    async with httpx.AsyncClient(transport=site.transport) as client:
+        entries = [
+            e
+            async for e in read_sitemaps(
+                client,
+                ["ftp://a.example/s.xml", "https://a.example/down.xml"],
+                user_agent="sopan",
+                delay=0,
+                on_error=lambda url, message: errors.append((url, message)),
+            )
+        ]
+    assert entries == []
+    assert errors == [
+        ("ftp://a.example/s.xml", "not an http(s) URL"),
+        ("https://a.example/down.xml", "ReadError: reset"),
+    ]
+
+
+def test_python_dash_m():
+    result = subprocess.run([sys.executable, "-m", "sopan", "--version"], capture_output=True, text=True, check=True)
+    assert result.stdout.strip().startswith("sopan ")

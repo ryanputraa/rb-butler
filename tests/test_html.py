@@ -80,3 +80,7 @@ def test_relative_base_and_bad_hrefs():
         '<base href="/v2/"><a href="x">x</a><a href="http://[::1">bad</a><a href="">self</a>', "https://e.com/a"
     )
     assert [link.url for link in doc.links] == ["https://e.com/v2/x"]
+
+
+def test_a_title_left_open_runs_to_the_end():
+    assert parse_html("<title>  Only   a title", "https://e.com/").title == "Only a title"

@@ -292,3 +292,10 @@ async def test_only_the_first_500_kib_count_and_never_half_a_line():
     # Read up to the limit, the Allow line would say "Allow: /secret": it is dropped instead.
     assert not robots.can_fetch(UA, "/secret-but-public")
     assert robots.can_fetch(UA, "/late")  # past the limit
+
+
+async def test_a_redirect_without_location_means_unreachable():
+    client, cache = make_cache(lambda r: httpx.Response(302))
+    async with client:
+        robots = await cache.get("https://example.com")
+    assert robots.unreachable and robots.reason == "robots.txt answered HTTP 302"

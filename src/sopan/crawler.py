@@ -473,6 +473,12 @@ class Crawler:
                 note = f"{type(e).__name__}: {e}".rstrip(": ") if str(e) else type(e).__name__
                 self._retry_or_fail(entry, note, None)
                 return
+            except httpx.InvalidURL as e:
+                # httpx raises this for a redirect to something like "mailto:", even unfollowed.
+                # Asking again would get the same answer.
+                self.stats.errors += 1
+                self.frontier.fail(url, f"InvalidURL: {e}")
+                return
         self.stats.fetched += 1
         self.stats.statuses[page.status] += 1
         for sink in self._page_sinks:
