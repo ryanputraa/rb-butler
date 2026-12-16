@@ -33,6 +33,15 @@ CREATE TABLE IF NOT EXISTS urls (
 CREATE INDEX IF NOT EXISTS urls_pending ON urls (state, priority DESC, depth, seq);
 """
 
+# Created after _migrate() has made sure the host column exists.
+INDEXES = """
+CREATE INDEX IF NOT EXISTS urls_host ON urls (state, host, not_before);
+CREATE INDEX IF NOT EXISTS urls_ready ON urls (state, not_before);
+"""
+
+# Beyond this many busy hosts, filter in Python rather than bind one SQL parameter per host.
+MAX_BOUND_HOSTS = 500
+
 STATES = ("pending", "in_progress", "done", "failed", "skipped")
 COLUMNS = ("url", "depth", "state", "attempts", "status", "note", "parent", "updated_at")
 
@@ -66,6 +75,7 @@ class Frontier:
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(SCHEMA)
         self._migrate()
+        self.db.executescript(INDEXES)
         (seq,) = self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM urls").fetchone()
         self._seq: int = seq
 
@@ -134,22 +144,53 @@ class Frontier:
 
     def claim(self, exclude_hosts: Iterable[str] = ()) -> Entry | None:
         """Take the next ready URL whose host isn't in ``exclude_hosts`` and mark it in progress."""
-        excluded = list(exclude_hosts)
-        marks = ",".join("?" * len(excluded))
-        where = "state = 'pending' AND not_before <= ?" + (f" AND host NOT IN ({marks})" if excluded else "")
+        excluded = set(exclude_hosts)
+        now = self.clock()
+        order = " ORDER BY priority DESC, depth, seq"
+        columns = "SELECT url, depth, priority, attempts, parent, host FROM urls"
         with self.transaction():
-            row = self.db.execute(
-                f"SELECT url, depth, priority, attempts, parent FROM urls WHERE {where}"
-                " ORDER BY priority DESC, depth, seq LIMIT 1",
-                (self.clock(), *excluded),
-            ).fetchone()
+            row: tuple[Any, ...] | None
+            if not excluded:
+                row = self.db.execute(
+                    f"{columns} WHERE state = 'pending' AND not_before <= ?{order} LIMIT 1", (now,)
+                ).fetchone()
+            elif not self._ready_elsewhere(excluded, now):
+                # The common idle case (one site, its slot busy): skip the scan over all its URLs.
+                return None
+            elif len(excluded) <= MAX_BOUND_HOSTS:
+                marks = ",".join("?" * len(excluded))
+                row = self.db.execute(
+                    f"{columns} WHERE state = 'pending' AND not_before <= ? AND host NOT IN ({marks}){order} LIMIT 1",
+                    (now, *excluded),
+                ).fetchone()
+            else:
+                rows = self.db.execute(f"{columns} WHERE state = 'pending' AND not_before <= ?{order}", (now,))
+                row = next((r for r in rows if r[5] not in excluded), None)
             if row is None:
                 return None
             self.db.execute(
                 "UPDATE urls SET state = 'in_progress', attempts = attempts + 1, updated_at = ? WHERE url = ?",
-                (self.clock(), row[0]),
+                (now, row[0]),
             )
         return Entry(row[0], row[1], row[2], row[3] + 1, row[4])
+
+    def _ready_elsewhere(self, excluded: set[str], now: float) -> bool:
+        """Whether some host outside ``excluded`` has a ready URL, by stepping through the hosts
+        with pending URLs on the index rather than reading every pending row."""
+        row = self.db.execute("SELECT MIN(host) FROM urls WHERE state = 'pending'").fetchone()
+        while row is not None and row[0] is not None:
+            host: str = row[0]
+            if (
+                host not in excluded
+                and self.db.execute(
+                    "SELECT 1 FROM urls WHERE state = 'pending' AND host = ? AND not_before <= ? LIMIT 1", (host, now)
+                ).fetchone()
+            ):
+                return True
+            row = self.db.execute(
+                "SELECT host FROM urls WHERE state = 'pending' AND host > ? ORDER BY host LIMIT 1", (host,)
+            ).fetchone()
+        return False
 
     def release(self, url: str) -> None:
         """Hand back a claimed URL that was never requested, without counting the attempt."""
@@ -192,8 +233,10 @@ class Frontier:
 
     def next_ready_at(self) -> float | None:
         """When the earliest waiting retry becomes ready, or None if nothing is pending."""
-        at: float | None = self.db.execute("SELECT MIN(not_before) FROM urls WHERE state = 'pending'").fetchone()[0]
-        return at
+        row = self.db.execute(
+            "SELECT not_before FROM urls WHERE state = 'pending' ORDER BY not_before LIMIT 1"
+        ).fetchone()
+        return None if row is None else float(row[0])
 
     def stats(self) -> dict[str, int]:
         counts = dict.fromkeys(STATES, 0)

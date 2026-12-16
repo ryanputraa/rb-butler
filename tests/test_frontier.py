@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from sopan.frontier import Frontier
+from sopan.frontier import MAX_BOUND_HOSTS, Frontier
 
 
 def test_dedupes_and_orders():
@@ -25,6 +25,32 @@ def test_claim_skips_busy_hosts():
     f.add("https://b.example/1", 0)
     assert f.claim(["a.example"]).url == "https://b.example/1"
     assert f.claim(["a.example", "b.example"]) is None
+
+
+def test_claim_looks_past_busy_hosts_and_future_retries():
+    now = [100.0]
+    f = Frontier(clock=lambda: now[0])
+    for i in range(50):
+        f.add(f"https://a.example/{i}", 0)
+    f.add("https://b.example/later", 0)
+    f.retry_later("https://b.example/later", 200.0, "HTTP 503")
+    f.add("https://c.example/low", 9)
+    # b has work but none of it is ready, so c is next even though it sorts last.
+    assert f.claim(["a.example"]).url == "https://c.example/low"
+    assert f.claim(["a.example"]) is None
+    now[0] = 201
+    assert f.claim(["a.example"]).url == "https://b.example/later"
+
+
+def test_claim_with_more_busy_hosts_than_sql_parameters():
+    f = Frontier()
+    busy = {f"h{i}.example" for i in range(MAX_BOUND_HOSTS + 100)}
+    for host in sorted(busy)[:20]:
+        f.add(f"https://{host}/", 0)
+    f.add("https://free.example/", 3)
+    assert f.claim(busy).url == "https://free.example/"
+    assert f.claim(busy) is None
+    assert f.claim(sorted(busy)[1:]).url == "https://h0.example/"
 
 
 def test_hosts_not_origins_are_excluded():

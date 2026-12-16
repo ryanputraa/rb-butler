@@ -404,7 +404,7 @@ class Crawler:
         while not self._stop and not self._budget_spent():
             entry = self.frontier.claim(self._busy_hosts())
             if entry is None:
-                if self._inflight == 0 and self.frontier.pending() == 0:
+                if self._inflight == 0 and self.frontier.next_ready_at() is None:  # nothing left at all
                     self._stop = True
                     self._wake.set()
                     break
