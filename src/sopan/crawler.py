@@ -24,7 +24,7 @@ from typing import Any
 
 import httpx
 
-from . import __version__
+from ._version import __version__
 from .frontier import Entry, Frontier
 from .html import HtmlDoc, parse_html
 from .politeness import HostGate

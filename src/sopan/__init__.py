@@ -1,13 +1,12 @@
 """sopan: a polite async web crawler."""
 
-__version__ = "0.1.0"
-
-from .crawler import DEFAULT_USER_AGENT, Crawler, CrawlStats, Follow, Page  # noqa: E402
-from .frontier import Frontier  # noqa: E402
-from .html import HtmlDoc, Link, parse_html  # noqa: E402
-from .robots import RobotsFile  # noqa: E402
-from .sitemap import Sitemap, SitemapEntry, parse_sitemap  # noqa: E402
-from .urls import normalize  # noqa: E402
+from ._version import __version__
+from .crawler import DEFAULT_USER_AGENT, Crawler, CrawlStats, Follow, Page
+from .frontier import Frontier
+from .html import HtmlDoc, Link, parse_html
+from .robots import RobotsCache, RobotsFile, Rule
+from .sitemap import Sitemap, SitemapEntry, SitemapError, parse_sitemap, read_sitemaps
+from .urls import normalize
 
 __all__ = [
     "DEFAULT_USER_AGENT",
@@ -18,10 +17,15 @@ __all__ = [
     "HtmlDoc",
     "Link",
     "Page",
+    "RobotsCache",
     "RobotsFile",
+    "Rule",
     "Sitemap",
     "SitemapEntry",
+    "SitemapError",
+    "__version__",
     "normalize",
     "parse_html",
     "parse_sitemap",
+    "read_sitemaps",
 ]

@@ -17,7 +17,7 @@ from typing import Any, TextIO
 
 import httpx
 
-from . import __version__
+from ._version import __version__
 from .crawler import DEFAULT_USER_AGENT, HTML_TYPES, REDIRECTS, Crawler, Page
 from .frontier import STATES, Frontier
 from .robots import RobotsCache
@@ -168,7 +168,8 @@ async def _crawl(args: argparse.Namespace, out: TextIO, err: TextIO, transport: 
     with crawler:
         if not args.quiet:
             err.write(_settings(crawler, args))
-        sink = open(args.out, "a", encoding="utf-8") if args.out else out  # noqa: SIM115
+        # A local file opened once per run; blocking the loop for it is harmless.
+        sink = open(args.out, "a", encoding="utf-8") if args.out else out  # noqa: SIM115, ASYNC230
         try:
 
             @crawler.on_page
