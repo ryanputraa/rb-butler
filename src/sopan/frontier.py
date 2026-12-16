@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .urls import origin as origin_of
 
@@ -119,21 +120,22 @@ class Frontier:
         self._finish(url, "failed", status, note)
 
     def pending(self) -> int:
-        return self.db.execute("SELECT COUNT(*) FROM urls WHERE state = 'pending'").fetchone()[0]
+        count: int = self.db.execute("SELECT COUNT(*) FROM urls WHERE state = 'pending'").fetchone()[0]
+        return count
 
     def next_ready_at(self) -> float | None:
         """When the earliest waiting retry becomes ready, or None if nothing is pending."""
-        row = self.db.execute("SELECT MIN(not_before) FROM urls WHERE state = 'pending'").fetchone()
-        return row[0]
+        at: float | None = self.db.execute("SELECT MIN(not_before) FROM urls WHERE state = 'pending'").fetchone()[0]
+        return at
 
     def stats(self) -> dict[str, int]:
         counts = dict.fromkeys(STATES, 0)
         counts.update(self.db.execute("SELECT state, COUNT(*) FROM urls GROUP BY state").fetchall())
         return counts
 
-    def rows(self, state: str | None = None) -> list[dict]:
+    def rows(self, state: str | None = None) -> list[dict[str, Any]]:
         sql = "SELECT url, depth, state, attempts, status, note, parent FROM urls"
-        args: tuple = ()
+        args: tuple[str, ...] = ()
         if state:
             sql += " WHERE state = ?"
             args = (state,)

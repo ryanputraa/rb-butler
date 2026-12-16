@@ -21,9 +21,11 @@ from sopan import Crawler
 
 crawler = Crawler(max_pages=200)
 
+
 @crawler.route(r"/products/\d+$")
 def product(page):
     yield {"url": page.url, "title": page.html.title, "description": page.html.description}
+
 
 crawler.on_item(print)
 asyncio.run(crawler.run(["https://shop.example/"]))
@@ -67,10 +69,10 @@ robots.txt.
 ```python
 Crawler(
     allowed_domains=["example.com"],  # and its subdomains; defaults to the seeds' hosts
-    include=[r"/blog/"],               # only URLs matching one of these
-    exclude=[r"\?sort=", r"/tag/"],    # never URLs matching these
-    max_depth=3,                       # links away from a seed
-    max_pages=1000,                    # requests, including redirects and errors
+    include=[r"/blog/"],  # only URLs matching one of these
+    exclude=[r"\?sort=", r"/tag/"],  # never URLs matching these
+    max_depth=3,  # links away from a seed
+    max_pages=1000,  # requests, including redirects and errors
 )
 ```
 
@@ -118,6 +120,7 @@ so the file doubles as a crawl log:
 
 ```python
 from sopan import Frontier
+
 for row in Frontier("crawl.db").rows("failed"):
     print(row["url"], row["note"])
 ```

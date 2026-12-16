@@ -57,7 +57,8 @@ class Page:
 
     @property
     def content_type(self) -> str:
-        return self.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        value: str = self.headers.get("content-type", "")
+        return value.split(";", 1)[0].strip().lower()
 
     @property
     def is_html(self) -> bool:
@@ -93,7 +94,7 @@ Handler = Callable[[Page], Any]
 class CrawlStats:
     fetched: int = 0
     items: int = 0
-    statuses: Counter = field(default_factory=Counter)
+    statuses: Counter[int] = field(default_factory=Counter)
     blocked_by_robots: int = 0
     out_of_scope: int = 0
     errors: int = 0
@@ -165,7 +166,7 @@ class Crawler:
             self.frontier = Frontier(state or ":memory:")
         self.stats = CrawlStats()
         self._routes: list[tuple[re.Pattern[str] | None, Handler]] = []
-        self._item_sinks: list[Callable[[dict], Any]] = []
+        self._item_sinks: list[Callable[[dict[str, Any]], Any]] = []
         self._page_sinks: list[Callable[[Page], Any]] = []
         self._domains_from_seeds: set[str] = set()
 
@@ -180,7 +181,7 @@ class Crawler:
 
         return register
 
-    def on_item(self, fn: Callable[[dict], Any]) -> Callable[[dict], Any]:
+    def on_item(self, fn: Callable[[dict[str, Any]], Any]) -> Callable[[dict[str, Any]], Any]:
         self._item_sinks.append(fn)
         return fn
 

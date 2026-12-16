@@ -9,7 +9,7 @@ import logging
 import sys
 import time
 from collections.abc import Sequence
-from typing import TextIO
+from typing import Any, TextIO
 
 import httpx
 
@@ -52,8 +52,8 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def page_record(page: Page, with_text: bool = False) -> dict:
-    record: dict = {
+def page_record(page: Page, with_text: bool = False) -> dict[str, Any]:
+    record: dict[str, Any] = {
         "url": page.url,
         "status": page.status,
         "depth": page.depth,
