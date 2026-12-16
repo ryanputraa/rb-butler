@@ -50,6 +50,8 @@ async def test_follows_links_inside_the_site_and_obeys_robots(site):
     assert stats.statuses[200] == 5
     assert all(a.startswith("sopan/") for a in site.agents)
     assert c.frontier.stats() == {"pending": 0, "in_progress": 0, "done": 5, "failed": 0, "skipped": 1}
+    skipped = c.frontier.rows("skipped")[0]
+    assert (skipped["url"], skipped["note"], skipped["attempts"]) == ("https://shop.example/cart", "robots.txt", 0)
 
 
 async def test_depth_and_page_limits(site):

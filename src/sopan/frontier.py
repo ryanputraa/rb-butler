@@ -169,7 +169,13 @@ class Frontier:
         self._finish(url, "done", status, note)
 
     def skip(self, url: str, note: str) -> None:
-        self._finish(url, "skipped", None, note)
+        """Record that ``url`` won't be requested (robots.txt said no), so no attempt counts."""
+        self.db.execute(
+            "UPDATE urls SET state = 'skipped', status = NULL, note = ?, updated_at = ?,"
+            " attempts = CASE WHEN state = 'in_progress' THEN MAX(attempts - 1, 0) ELSE attempts END"
+            " WHERE url = ?",
+            (note, self.clock(), url),
+        )
 
     def retry_later(self, url: str, at: float, note: str, status: int | None = None) -> None:
         self.db.execute(
