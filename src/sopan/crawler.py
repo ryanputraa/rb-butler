@@ -37,6 +37,8 @@ DEFAULT_USER_AGENT = f"sopan/{__version__} (+https://github.com/ryanputraa/sopan
 REDIRECTS = {301, 302, 303, 307, 308}
 #: Never wait longer than this for one host, whatever Crawl-delay or Retry-After say.
 MAX_WAIT = 3600.0
+#: Longer URLs are almost always generated (session ids, endless filters), so they aren't queued.
+MAX_URL_LENGTH = 2048
 HTML_TYPES = ("text/html", "application/xhtml+xml")
 
 _CHARSET = re.compile(r"""charset\s*=\s*["']?([\w.:-]+)""", re.I)
@@ -306,7 +308,7 @@ class Crawler:
         target = normalize(url, base)
         if target is None:
             return False
-        if not self.in_scope(target, depth):
+        if len(target) > MAX_URL_LENGTH or not self.in_scope(target, depth):
             self.stats.out_of_scope += 1
             return False
         return self.frontier.add(target, depth, priority=priority, parent=parent)
@@ -479,9 +481,10 @@ class Crawler:
         status = page.status
         if status in REDIRECTS:
             location = page.headers.get("location")
-            self.frontier.done(url, status, f"redirect to {location}")
-            if location:
-                self._follow_redirect(entry, location)
+            with self.frontier.transaction():  # the target is queued if and only if this is done
+                if location:
+                    self._follow_redirect(entry, location)
+                self.frontier.done(url, status, f"redirect to {location}")
             return
         if status in (429, 503):
             wait = retry_after(page.headers.get("retry-after"), default=self.backoff * 2 ** (entry.attempts - 1))
@@ -499,13 +502,15 @@ class Crawler:
         if page.discarded:
             self.frontier.done(url, status, f"not downloaded: {page.content_type}")
             return
-        self.frontier.done(url, status, "truncated" if page.truncated else None)
         if self.follow_links and page.is_html and not (self.obey_nofollow and page.nofollow):
             with self.frontier.transaction():
                 for link in page.html.links:
                     if not (self.obey_nofollow and link.nofollow):
                         self.enqueue(link.url, entry.depth + 1, parent=url)
         await self._dispatch(page, entry)
+        # Marked done only now: if the process dies before this, the page is fetched again on
+        # resume, so its links and items are never lost (they may be produced twice instead).
+        self.frontier.done(url, status, "truncated" if page.truncated else None)
 
     def _follow_redirect(self, entry: Entry, location: str) -> None:
         target = normalize(location, entry.url)

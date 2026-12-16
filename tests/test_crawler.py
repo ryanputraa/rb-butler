@@ -471,3 +471,38 @@ async def test_close_and_context_manager(tmp_path):
     with Crawler(state=f):
         pass
     assert f.pending() == 0  # a Frontier passed in stays open
+
+
+async def test_a_page_is_done_only_after_its_links_and_handlers(site, tmp_path):
+    # Marking it done first meant a crash mid-handler lost the page's items for good on resume.
+    site.html("https://a.example/", '<a href="/next">next</a>')
+    site.html("https://a.example/next", "")
+    state = tmp_path / "s.db"
+    c = crawler(site, state=state)
+    in_handler = asyncio.Event()
+
+    @c.route(r"/$")
+    async def slow(page):
+        in_handler.set()
+        await asyncio.sleep(30)
+
+    task = asyncio.create_task(c.run(["https://a.example/"]))
+    await asyncio.wait_for(in_handler.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert c.frontier.seen("https://a.example/next")
+    items = []
+    again = crawler(site, state=state)
+    again.route(r"/$")(lambda page: {"url": page.url})
+    again.on_item(items.append)
+    await again.run(["https://a.example/"])
+    assert items == [{"url": "https://a.example/"}]
+
+
+async def test_overlong_urls_are_not_queued(site):
+    site.html("https://a.example/", f'<a href="/{"x" * 3000}">trap</a><a href="/ok">ok</a>')
+    site.html("https://a.example/ok", "")
+    stats = await crawler(site).run(["https://a.example/"])
+    assert stats.fetched == 2
+    assert stats.out_of_scope == 1
