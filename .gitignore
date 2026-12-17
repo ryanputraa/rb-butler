@@ -8,3 +8,6 @@ build/
 *.db
 *.jsonl
 !tests/data/*.jsonl
+.coverage
+.coverage.*
+htmlcov/
