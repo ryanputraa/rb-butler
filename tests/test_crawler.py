@@ -447,6 +447,8 @@ def test_charset_detection():
     assert page(b'<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">\xe9').text.endswith("é")
     assert page("\ufeffcafé".encode("utf-8"), "text/html; charset=iso-8859-1").text == "café"  # the BOM wins
     assert page("café".encode("utf-16"), "text/plain").text == "café"
+    # A <meta> found by reading the bytes as ASCII can't be right about UTF-16 (the HTML standard says UTF-8).
+    assert page(b'<meta charset="utf-16"><a href="/x">caf\xc3\xa9</a>').html.links[0].text == "café"
     assert page(b"caf\xc3\xa9", "text/html; charset=no-such-codec").text == "café"
     # Python codecs that aren't character sets (hex, base64, zlib...) are no charset either.
     for charset in ("hex", "zlib", "idna", "undefined"):

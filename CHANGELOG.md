@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
   `idna`, `undefined`) is decoded as UTF-8 instead of failing.
 - `read_sitemaps` and `butler sitemap` cap `Crawl-delay` at an hour, as the crawler does, instead of
   waiting as long as robots.txt says.
+- A `<meta charset>` naming UTF-16 or UTF-32 is read as UTF-8, as the HTML standard says, instead
+  of turning an ASCII-compatible page into garbage with no links.
 
 ## [0.1.0] - 2026-12-16
 

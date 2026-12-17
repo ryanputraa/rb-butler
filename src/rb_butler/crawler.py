@@ -113,7 +113,10 @@ class Page:
         if match is None and self.is_html:
             meta = _META_CHARSET.search(self.content[:1024])
             if meta:
-                return _codec(meta.group(1).decode("ascii"))
+                codec = _codec(meta.group(1).decode("ascii"))
+                # The tag was found by reading the bytes as ASCII, so the page can't be UTF-16 or
+                # UTF-32; the HTML standard reads such a declaration as UTF-8.
+                return "utf-8" if codec.startswith(("utf-16", "utf-32")) else codec
         return _codec(match.group(1)) if match else "utf-8"
 
     @functools.cached_property
