@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
   `run()` with no seeds followed links to any site.
 - A page whose charset names a Python codec that isn't a usable character set (`hex`, `zlib`,
   `idna`, `undefined`) is decoded as UTF-8 instead of failing.
+- `read_sitemaps` and `butler sitemap` cap `Crawl-delay` at an hour, as the crawler does, instead of
+  waiting as long as robots.txt says.
 
 ## [0.1.0] - 2026-12-16
 

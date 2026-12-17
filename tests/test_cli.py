@@ -313,3 +313,25 @@ def test_python_dash_m():
         [sys.executable, "-m", "rb_butler", "--version"], capture_output=True, text=True, check=True
     )
     assert result.stdout.strip().startswith("butler ")
+
+
+async def test_read_sitemaps_caps_a_huge_crawl_delay_at_an_hour(site):
+    from rb_butler.politeness import HostGate
+    from rb_butler.sitemap import read_sitemaps
+
+    site.text("https://a.example/robots.txt", "User-agent: *\nCrawl-delay: 1000000\n")
+    site.text("https://a.example/index.xml", "<sitemapindex><sitemap><loc>/s.xml</loc></sitemap></sitemapindex>")
+    site.text("https://a.example/s.xml", "https://a.example/page\n")
+    now = [0.0]
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+
+    gate = HostGate(clock=lambda: now[0], sleep=sleep)
+    async with httpx.AsyncClient(transport=site.transport) as client:
+        sitemaps = read_sitemaps(client, ["https://a.example/index.xml"], user_agent="b", gate=gate)
+        entries = [e.loc async for e in sitemaps]
+    assert entries == ["https://a.example/page"]
+    assert waits and max(waits) <= 3600

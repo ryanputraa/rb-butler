@@ -13,6 +13,7 @@ from urllib.parse import urljoin
 
 import httpx
 
+from .crawler import MAX_WAIT
 from .politeness import HostGate
 from .robots import RobotsCache
 from .urls import host_of, normalize, origin, path_and_query
@@ -170,10 +171,10 @@ async def _fetch(
         if not rules.can_fetch(user_agent, path_and_query(url)):
             _report(on_error, start, rules.reason or "disallowed by robots.txt")
             return None
-        crawl_delay = rules.crawl_delay(user_agent)
+        crawl_delay = min(rules.crawl_delay(user_agent) or 0.0, MAX_WAIT)  # as the crawler caps it
         try:
             async with (
-                gate.slot(host_of(url), max(delay, crawl_delay or 0.0)),
+                gate.slot(host_of(url), max(delay, crawl_delay)),
                 client.stream("GET", url, headers={"User-Agent": user_agent}, follow_redirects=False) as response,
             ):
                 location = response.headers.get("location")
