@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
   waiting as long as robots.txt says.
 - A `<meta charset>` naming UTF-16 or UTF-32 is read as UTF-8, as the HTML standard says, instead
   of turning an ASCII-compatible page into garbage with no links.
+- An IPv6 literal in `allowed_domains` (or `--domain`) matches its URLs, written with or without
+  brackets; before, `::1` matched nothing and `[::1]` was rejected.
 
 ## [0.1.0] - 2026-12-16
 

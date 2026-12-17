@@ -229,10 +229,13 @@ class Crawler:
         self.agent_token = product_token(user_agent)
         self.allowed_domains: frozenset[str] | None = None
         if allowed_domains is not None:
-            domains = {normalize_host(d.strip().lstrip(".")) for d in allowed_domains}
+            # IPv6 literals in either spelling, compared without brackets as host_of() gives them.
+            domains = {
+                normalize_host(d.strip().lstrip(".").removeprefix("[").removesuffix("]")) for d in allowed_domains
+            }
             if None in domains:
                 raise ValueError(f"not a domain name: {sorted(d for d in allowed_domains)}")
-            self.allowed_domains = frozenset(d for d in domains if d) or None
+            self.allowed_domains = frozenset(d.strip("[]") for d in domains if d) or None
         self.include = [re.compile(p) for p in include]
         self.exclude = [re.compile(p) for p in exclude]
         self.max_depth = max_depth

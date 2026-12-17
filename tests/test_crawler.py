@@ -341,6 +341,14 @@ async def test_allowed_domains_match_in_either_spelling(site):
         crawler(site, allowed_domains=["not a domain"])
 
 
+async def test_allowed_domains_take_ipv6_literals(site):
+    site.html("http://[::1]:8000/", '<a href="/b">b</a>')
+    site.html("http://[::1]:8000/b", "")
+    for spelling in ("::1", "[::1]"):
+        stats = await crawler(site, allowed_domains=[spelling]).run(["http://[::1]:8000/"])
+        assert stats.fetched == 2
+
+
 async def test_unwanted_content_types_are_not_downloaded():
     read = []
 
