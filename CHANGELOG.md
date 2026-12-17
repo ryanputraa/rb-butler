@@ -15,6 +15,8 @@ All notable changes to this project are documented here. The format follows
 - Resuming from a state file keeps the earlier run's scope. A seed that had redirected between
   `www.` and the bare domain used to leave the other spelling out of scope on the next run, and
   `run()` with no seeds followed links to any site.
+- A page whose charset names a Python codec that isn't a usable character set (`hex`, `zlib`,
+  `idna`, `undefined`) is decoded as UTF-8 instead of failing.
 
 ## [0.1.0] - 2026-12-16
 

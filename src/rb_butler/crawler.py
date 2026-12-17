@@ -154,9 +154,13 @@ class Page:
 
 def _codec(name: str) -> str:
     try:
-        return codecs.lookup(name).name
-    except LookupError:
+        codec = codecs.lookup(name).name
+        # Python also has codecs that aren't character sets (hex, zlib) or can't decode leniently
+        # (idna, undefined); decoding a page with one would raise.
+        b"a".decode(codec, "replace")
+    except (LookupError, UnicodeError):
         return "utf-8"
+    return codec
 
 
 Handler = Callable[[Page], Any]

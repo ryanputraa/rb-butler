@@ -448,6 +448,10 @@ def test_charset_detection():
     assert page("\ufeffcafé".encode("utf-8"), "text/html; charset=iso-8859-1").text == "café"  # the BOM wins
     assert page("café".encode("utf-16"), "text/plain").text == "café"
     assert page(b"caf\xc3\xa9", "text/html; charset=no-such-codec").text == "café"
+    # Python codecs that aren't character sets (hex, base64, zlib...) are no charset either.
+    for charset in ("hex", "zlib", "idna", "undefined"):
+        assert page(b"caf\xc3\xa9", f"text/html; charset={charset}").text == "café"
+    assert page(b'<meta charset="base64"><a href="/x">x</a>').html.links[0].url == "https://e.com/x"
     assert page(b'{"a": 1}', "application/json").json() == {"a": 1}
 
 
