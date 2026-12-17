@@ -336,6 +336,9 @@ class Crawler:
         resumed = self.frontier.resume()
         if resumed:
             log.info("resuming: %d URLs were in progress", resumed)
+        # A state file from an earlier run keeps that run's scope: its seeds, and the www. or bare
+        # domain a seed redirected to, even when those seeds aren't fetched again.
+        self._domains_from_seeds |= self.frontier.seed_hosts()
         normals = []
         for seed in seeds:
             normal = normalize(seed)

@@ -139,6 +139,10 @@ class Frontier:
         with self.transaction():
             return sum(self.add(u, depth, priority=priority, parent=parent) for u in urls)
 
+    def seed_hosts(self) -> set[str]:
+        """Hosts of the URLs queued at depth 0: the seeds of every run, and where they redirected."""
+        return {host for (host,) in self.db.execute("SELECT DISTINCT host FROM urls WHERE depth = 0")}
+
     def seen(self, url: str) -> bool:
         return self.db.execute("SELECT 1 FROM urls WHERE url = ?", (url,)).fetchone() is not None
 

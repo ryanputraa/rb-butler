@@ -563,3 +563,24 @@ async def test_a_redirect_httpx_cannot_parse_fails_quietly(site, caplog):
     assert c.frontier.rows("failed")[0]["note"].startswith("InvalidURL: ")
     assert site.count("https://a.example/") == 1  # not retried
     assert "Traceback" not in caplog.text
+
+
+async def test_resuming_keeps_the_scope_a_seed_redirect_widened(site, tmp_path):
+    # The seed moves from www. to the bare domain; on the next run the seed itself is done and isn't
+    # fetched again, so the scope has to come from the state file rather than from that redirect.
+    site.redirect("https://www.a.example/", "https://a.example/")
+    site.html("https://a.example/", '<a href="/1">1</a>')
+    site.html("https://a.example/1", '<a href="/2">2</a><a href="https://elsewhere.example/">x</a>')
+    site.html("https://a.example/2", "")
+    state = tmp_path / "crawl.db"
+    await crawler(site, state=state, max_pages=2, concurrency=1).run(["https://www.a.example/"])
+    await crawler(site, state=state).run(["https://www.a.example/"])
+    assert "https://a.example/2" in site.hits
+    # Resuming without seeds keeps to the same sites too.
+    site.html("https://a.example/2", '<a href="/3">3</a><a href="https://elsewhere.example/">x</a>')
+    site.html("https://a.example/3", "")
+    with Frontier(state) as frontier:
+        frontier.retry_later("https://a.example/2", 0, "again")
+    await crawler(site, state=state).run()
+    assert "https://a.example/3" in site.hits
+    assert "https://elsewhere.example/" not in site.hits

@@ -10,6 +10,12 @@ All notable changes to this project are documented here. The format follows
   command `butler`, default user agent `butler/x.y`, logger `rb_butler`, repository
   github.com/ryanputraa/rb-butler.
 
+### Fixed
+
+- Resuming from a state file keeps the earlier run's scope. A seed that had redirected between
+  `www.` and the bare domain used to leave the other spelling out of scope on the next run, and
+  `run()` with no seeds followed links to any site.
+
 ## [0.1.0] - 2026-12-16
 
 The first release.
