@@ -10,7 +10,7 @@ import html
 import json
 import re
 
-from sopan import Crawler, Follow
+from rb_butler import Crawler, Follow
 
 QUOTE = re.compile(
     r'<span class="text" itemprop="text">(?P<text>.*?)</span>.*?<small class="author" itemprop="author">'

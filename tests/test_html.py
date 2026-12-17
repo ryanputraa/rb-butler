@@ -1,4 +1,4 @@
-from sopan.html import parse_html
+from rb_butler.html import parse_html
 
 PAGE = """<!doctype html>
 <html lang="id">
@@ -6,7 +6,7 @@ PAGE = """<!doctype html>
   <title>  Toko   Kopi </title>
   <meta name="description" content="Kopi Nusantara">
   <meta name="robots" content="noindex">
-  <meta name="sopan" content="nofollow">
+  <meta name="butler" content="nofollow">
   <link rel="canonical" href="/kopi">
   <base href="https://example.com/shop/">
   <style>body { color: red }</style>
@@ -23,7 +23,7 @@ PAGE = """<!doctype html>
 
 
 def test_reads_what_a_crawler_needs():
-    doc = parse_html(PAGE, "https://example.com/index.html", "sopan")
+    doc = parse_html(PAGE, "https://example.com/index.html", "butler")
     assert doc.title == "Toko Kopi"
     assert doc.description == "Kopi Nusantara"
     assert doc.lang == "id"
@@ -40,7 +40,7 @@ def test_reads_what_a_crawler_needs():
 
 
 def test_meta_for_another_bot_does_not_apply():
-    doc = parse_html('<meta name="otherbot" content="noindex,nofollow"><a href="/a">a</a>', "https://e.com/", "sopan")
+    doc = parse_html('<meta name="otherbot" content="noindex,nofollow"><a href="/a">a</a>', "https://e.com/", "butler")
     assert not doc.nofollow
     assert doc.links[0].url == "https://e.com/a"
 

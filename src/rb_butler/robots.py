@@ -80,7 +80,7 @@ def _matches(pattern: str, path: str) -> bool:
 
 
 def _agent_name(value: str) -> str | None:
-    """The product token a ``User-agent`` line names (``Sopan/1.0 (+info)`` -> ``sopan``, ``*``
+    """The product token a ``User-agent`` line names (``Butler/1.0 (+info)`` -> ``butler``, ``*``
     -> ``*``), or None when it names nothing usable."""
     if value == "*" or (value.startswith("*") and value[1:2].isspace()):
         return "*"
@@ -89,7 +89,7 @@ def _agent_name(value: str) -> str | None:
 
 
 def product_token(agent: str) -> str:
-    """``"sopan/0.1 (+https://...)"`` -> ``"sopan"``: the part robots.txt groups match on."""
+    """``"butler/0.1 (+https://...)"`` -> ``"butler"``: the part robots.txt groups match on."""
     match = _TOKEN.match(agent.strip())
     return match.group(0).lower() if match else agent.strip().lower()
 

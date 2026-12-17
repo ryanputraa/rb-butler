@@ -2,7 +2,7 @@ import gzip
 
 import pytest
 
-from sopan.sitemap import MAX_SITEMAP_BYTES, SitemapError, parse_sitemap
+from rb_butler.sitemap import MAX_SITEMAP_BYTES, SitemapError, parse_sitemap
 
 URLSET = b"""<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">

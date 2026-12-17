@@ -7,7 +7,7 @@ import argparse
 import asyncio
 from collections import defaultdict
 
-from sopan import Crawler
+from rb_butler import Crawler
 
 
 async def main() -> None:

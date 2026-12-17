@@ -1,4 +1,4 @@
-"""``sopan crawl``, ``sopan robots``, ``sopan sitemap`` and ``sopan export``."""
+"""``butler crawl``, ``butler robots``, ``butler sitemap`` and ``butler export``."""
 
 from __future__ import annotations
 
@@ -29,8 +29,8 @@ EXIT_INTERRUPTED = 130
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="sopan", description="A polite web crawler.")
-    p.add_argument("--version", action="version", version=f"sopan {__version__}")
+    p = argparse.ArgumentParser(prog="butler", description="A polite web crawler.")
+    p.add_argument("--version", action="version", version=f"butler {__version__}")
     p.add_argument("-v", "--verbose", action="store_true", help="log every request")
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -74,7 +74,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def page_record(page: Page, with_text: bool = False) -> dict[str, Any]:
-    """The JSON line ``sopan crawl`` writes for a response."""
+    """The JSON line ``butler crawl`` writes for a response."""
     record: dict[str, Any] = {
         "url": page.url,
         "status": page.status,
@@ -107,7 +107,7 @@ def page_record(page: Page, with_text: bool = False) -> dict[str, Any]:
 def _settings(crawler: Crawler, args: argparse.Namespace) -> str:
     per_host = crawler.gate.per_host
     lines = [
-        f"sopan {__version__}: crawling as {crawler.user_agent!r}",
+        f"butler {__version__}: crawling as {crawler.user_agent!r}",
         "  robots.txt is obeyed, with its Crawl-delay; 429 and 503 back off by Retry-After",
         f"  {per_host} request{'s' if per_host > 1 else ''} at a time per host, {crawler.delay:g}s apart",
         f"  at most {args.max_pages} requests this run"
@@ -225,7 +225,7 @@ async def _sitemap(
 ) -> int:
     start = normalize(args.url, strip_tracking=False)
     if start is None:
-        err.write("sopan: not an http(s) URL\n")
+        err.write("butler: not an http(s) URL\n")
         return 1
     async with httpx.AsyncClient(transport=transport, timeout=30, follow_redirects=False) as client:
         robots = RobotsCache(client, args.user_agent)
@@ -252,7 +252,7 @@ async def _sitemap(
 
 def _export(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
     if not Path(args.state).is_file():
-        err.write(f"sopan: no state file at {args.state}\n")
+        err.write(f"butler: no state file at {args.state}\n")
         return 1
     with Frontier(args.state) as frontier:
         for row in frontier.iter_rows(args.only):
@@ -281,7 +281,7 @@ def main(
             return asyncio.run(_sitemap(args, out, err, transport))
         return _export(args, out, err)
     except (ValueError, re.error) as e:
-        err.write(f"sopan: {e}\n")
+        err.write(f"butler: {e}\n")
         return 1
     except (KeyboardInterrupt, asyncio.CancelledError):
         err.write("stopped; with --state, URLs that were in flight are queued again for the next run\n")

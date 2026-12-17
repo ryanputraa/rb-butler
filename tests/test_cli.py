@@ -10,7 +10,7 @@ import time
 
 import httpx
 
-from sopan.cli import main
+from rb_butler.cli import main
 
 
 def run(site, *argv):
@@ -257,7 +257,7 @@ def test_truncated_pages_are_marked(site):
 
 
 def test_sitemap_reader_reports_every_kind_of_failure(site, monkeypatch):
-    monkeypatch.setattr("sopan.sitemap.MAX_SITEMAP_BYTES", 500)
+    monkeypatch.setattr("rb_butler.sitemap.MAX_SITEMAP_BYTES", 500)
     site.text(
         "https://a.example/index.xml",
         "<sitemapindex><sitemap><loc>/big.xml</loc></sitemap><sitemap><loc>/bad.xml</loc></sitemap>"
@@ -279,7 +279,7 @@ def test_sitemap_reader_reports_every_kind_of_failure(site, monkeypatch):
 
 
 async def test_read_sitemaps_skips_bad_start_urls_and_network_errors(site):
-    from sopan.sitemap import read_sitemaps
+    from rb_butler.sitemap import read_sitemaps
 
     errors = []
     original = site.handle
@@ -296,7 +296,7 @@ async def test_read_sitemaps_skips_bad_start_urls_and_network_errors(site):
             async for e in read_sitemaps(
                 client,
                 ["ftp://a.example/s.xml", "https://a.example/down.xml"],
-                user_agent="sopan",
+                user_agent="butler",
                 delay=0,
                 on_error=lambda url, message: errors.append((url, message)),
             )
@@ -309,5 +309,7 @@ async def test_read_sitemaps_skips_bad_start_urls_and_network_errors(site):
 
 
 def test_python_dash_m():
-    result = subprocess.run([sys.executable, "-m", "sopan", "--version"], capture_output=True, text=True, check=True)
-    assert result.stdout.strip().startswith("sopan ")
+    result = subprocess.run(
+        [sys.executable, "-m", "rb_butler", "--version"], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip().startswith("butler ")

@@ -40,8 +40,8 @@ jobs:
         run: |
           python -m venv /tmp/wheel-check
           /tmp/wheel-check/bin/pip install dist/*.whl
-          /tmp/wheel-check/bin/sopan --version
-          /tmp/wheel-check/bin/python -c "import sopan; print(sopan.__version__)"
+          /tmp/wheel-check/bin/butler --version
+          /tmp/wheel-check/bin/python -c "import rb_butler; print(rb_butler.__version__)"
       - uses: actions/upload-artifact@v4
         with:
           name: dist

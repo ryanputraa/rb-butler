@@ -22,7 +22,7 @@ jobs:
       - run: ruff check . && ruff format --check . && mypy && pytest
       - name: Check the tag matches the package version
         run: |
-          version=$(python -c "import sopan; print(sopan.__version__)")
+          version=$(python -c "import rb_butler; print(rb_butler.__version__)")
           if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
             echo "tag ${GITHUB_REF_NAME} does not match version ${version}" >&2
             exit 1
@@ -38,4 +38,4 @@ jobs:
             /^## / { if (found) exit; if (index($0, "[" v "]")) { found = 1; next } }
             found { print }
           ' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" dist/* --title "sopan $version" --notes-file notes.md --verify-tag
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Butler $version" --notes-file notes.md --verify-tag

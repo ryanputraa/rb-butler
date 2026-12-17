@@ -1,4 +1,4 @@
-"""sopan: a polite async web crawler."""
+"""Butler: a polite async web crawler."""
 
 from ._version import __version__
 from .crawler import DEFAULT_USER_AGENT, Crawler, CrawlStats, Follow, Page

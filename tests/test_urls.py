@@ -1,6 +1,6 @@
 import pytest
 
-from sopan.urls import host_matches, host_of, normalize, origin, path_and_query
+from rb_butler.urls import host_matches, host_of, normalize, origin, path_and_query
 
 
 @pytest.mark.parametrize(

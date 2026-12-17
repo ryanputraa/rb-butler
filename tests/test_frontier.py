@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from sopan.frontier import MAX_BOUND_HOSTS, Frontier
+from rb_butler.frontier import MAX_BOUND_HOSTS, Frontier
 
 
 def test_dedupes_and_orders():

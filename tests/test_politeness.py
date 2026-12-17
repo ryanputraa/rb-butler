@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from sopan.politeness import HostGate
+from rb_butler.politeness import HostGate
 
 
 class FakeTime:

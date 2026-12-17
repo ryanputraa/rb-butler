@@ -31,9 +31,9 @@ from .politeness import HostGate
 from .robots import RobotsCache, product_token
 from .urls import host_matches, host_of, normalize, normalize_host, origin, path_and_query
 
-log = logging.getLogger("sopan")
+log = logging.getLogger("rb_butler")
 
-DEFAULT_USER_AGENT = f"sopan/{__version__} (+https://github.com/ryanputraa/sopan)"
+DEFAULT_USER_AGENT = f"butler/{__version__} (+https://github.com/ryanputraa/rb-butler)"
 REDIRECTS = {301, 302, 303, 307, 308}
 #: Never wait longer than this for one host, whatever Crawl-delay or Retry-After say.
 MAX_WAIT = 3600.0

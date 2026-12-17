@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 import httpx
 import pytest
 
-from sopan.frontier import Frontier
+from rb_butler.frontier import Frontier
 
 
 @dataclass

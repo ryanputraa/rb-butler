@@ -4,8 +4,8 @@ import time
 import httpx
 import pytest
 
-from sopan import Crawler, Follow, Frontier
-from sopan.crawler import Page, _Interrupted, retry_after
+from rb_butler import Crawler, Follow, Frontier
+from rb_butler.crawler import Page, _Interrupted, retry_after
 
 
 def crawler(site, **kw):
@@ -48,7 +48,7 @@ async def test_follows_links_inside_the_site_and_obeys_robots(site):
     assert stats.blocked_by_robots == 1
     assert stats.fetched == 5
     assert stats.statuses[200] == 5
-    assert all(a.startswith("sopan/") for a in site.agents)
+    assert all(a.startswith("butler/") for a in site.agents)
     assert c.frontier.stats() == {"pending": 0, "in_progress": 0, "done": 5, "failed": 0, "skipped": 1}
     skipped = c.frontier.rows("skipped")[0]
     assert (skipped["url"], skipped["note"], skipped["attempts"]) == ("https://shop.example/cart", "robots.txt", 0)
@@ -142,7 +142,7 @@ async def test_unreachable_robots_means_no_crawling(site):
 
 async def test_unreachable_robots_is_retried_not_treated_as_a_no(site, monkeypatch):
     # A 503 on robots.txt used to mark every URL of the site "skipped" for good.
-    monkeypatch.setattr("sopan.robots.UNREACHABLE_TTL", 0.05)
+    monkeypatch.setattr("rb_butler.robots.UNREACHABLE_TTL", 0.05)
     site.sequence("https://a.example/robots.txt", httpx.Response(503), httpx.Response(404))
     site.html("https://a.example/", "hi")
     c = crawler(site)
@@ -164,7 +164,7 @@ async def test_nofollow_meta_header_and_rel(site):
 
 
 async def test_crawl_delay_is_honoured(site):
-    site.text("https://a.example/robots.txt", "User-agent: sopan\nCrawl-delay: 0.2\n")
+    site.text("https://a.example/robots.txt", "User-agent: butler\nCrawl-delay: 0.2\n")
     site.html("https://a.example/", '<a href="/1">1</a><a href="/2">2</a>')
     site.html("https://a.example/1", "")
     site.html("https://a.example/2", "")
@@ -454,10 +454,10 @@ def test_charset_detection():
 def test_x_robots_tag_for_another_crawler_does_not_apply():
     def page(*values):
         headers = httpx.Headers([("content-type", "text/html")] + [("x-robots-tag", v) for v in values])
-        return Page("https://e.com/", "https://e.com/", 200, headers, b"", 0, _agent_token="sopan")
+        return Page("https://e.com/", "https://e.com/", 200, headers, b"", 0, _agent_token="butler")
 
     assert not page("otherbot: nofollow").nofollow
-    assert page("sopan: nofollow").nofollow
+    assert page("butler: nofollow").nofollow
     assert page("noindex, nofollow").nofollow
     assert page("otherbot: noindex", "none").nofollow
     assert page("unavailable_after: 25 Jun 2010 15:00:00 PST").robots == {"unavailable_after: 25 jun 2010 15:00:00 pst"}
@@ -533,7 +533,7 @@ async def test_seeds_outside_the_scope_are_reported(site, caplog):
 
 
 async def test_resume_is_logged(site, tmp_path, caplog):
-    caplog.set_level("INFO", logger="sopan")
+    caplog.set_level("INFO", logger="rb_butler")
     state = tmp_path / "s.db"
     with Frontier(state) as f:
         f.add("https://a.example/", 0)

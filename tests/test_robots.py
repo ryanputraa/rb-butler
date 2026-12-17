@@ -3,9 +3,9 @@ import time
 import httpx
 import pytest
 
-from sopan.robots import MAX_ROBOTS_BYTES, UNREACHABLE_TTL, RobotsCache, RobotsFile, product_token
+from rb_butler.robots import MAX_ROBOTS_BYTES, UNREACHABLE_TTL, RobotsCache, RobotsFile, product_token
 
-UA = "sopan/0.1 (+https://github.com/ryanputraa/sopan)"
+UA = "butler/0.1 (+https://github.com/ryanputraa/rb-butler)"
 
 
 def test_longest_match_wins_regardless_of_order():
@@ -54,11 +54,11 @@ def test_our_group_beats_the_star_group_and_groups_merge():
         User-agent: *
         Disallow: /
 
-        User-agent: Sopan
+        User-agent: Butler
         User-agent: otherbot
         Disallow: /admin
 
-        user-agent: sopan
+        user-agent: butler
         crawl-delay: 2.5
         Disallow: /cart
         """
@@ -93,7 +93,7 @@ def test_robots_txt_itself_is_always_allowed():
 
 
 def test_product_token():
-    assert product_token(UA) == "sopan"
+    assert product_token(UA) == "butler"
     assert product_token("Mozilla/5.0 (compatible; Googlebot/2.1)") == "mozilla"
     assert product_token("my_crawler-2") == "my_crawler-"
 
@@ -143,12 +143,12 @@ async def test_follows_redirects_and_caches():
 
 
 def test_user_agent_lines_match_on_their_product_token():
-    # "User-agent: Sopan/1.0" names the product token "sopan" (RFC 9309 section 2.2.1).
-    robots = RobotsFile.parse("User-agent: *\nAllow: /\n\nUser-agent: Sopan/1.0 (+https://x.example)\nDisallow: /\n")
+    # "User-agent: Butler/1.0" names the product token "butler" (RFC 9309 section 2.2.1).
+    robots = RobotsFile.parse("User-agent: *\nAllow: /\n\nUser-agent: Butler/1.0 (+https://x.example)\nDisallow: /\n")
     assert not robots.can_fetch(UA, "/page")
     assert robots.can_fetch("otherbot/2", "/page")
     # A token that only starts with ours is a different crawler.
-    robots = RobotsFile.parse("User-agent: sopanbot\nDisallow: /\n")
+    robots = RobotsFile.parse("User-agent: butlerbot\nDisallow: /\n")
     assert robots.can_fetch(UA, "/page")
 
 
@@ -157,7 +157,7 @@ def test_group_boundaries():
         """
         User-agent: a
         Sitemap: https://example.com/s.xml
-        User-agent: sopan
+        User-agent: butler
         Disallow: /shared
         Host: example.com
         User-agent: b

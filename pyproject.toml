@@ -3,7 +3,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "sopan"
+name = "rb-butler"
 dynamic = ["version"]
 description = "A polite async web crawler: robots.txt done properly, per-host pacing, a resumable SQLite frontier."
 readme = "README.md"
@@ -40,19 +40,19 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ryanputraa/sopan"
-Source = "https://github.com/ryanputraa/sopan"
-Issues = "https://github.com/ryanputraa/sopan/issues"
-Changelog = "https://github.com/ryanputraa/sopan/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/ryanputraa/rb-butler"
+Source = "https://github.com/ryanputraa/rb-butler"
+Issues = "https://github.com/ryanputraa/rb-butler/issues"
+Changelog = "https://github.com/ryanputraa/rb-butler/blob/main/CHANGELOG.md"
 
 [project.scripts]
-sopan = "sopan.cli:main"
+butler = "rb_butler.cli:main"
 
 [tool.hatch.version]
-path = "src/sopan/_version.py"
+path = "src/rb_butler/_version.py"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/sopan"]
+packages = ["src/rb_butler"]
 
 [tool.hatch.build.targets.sdist]
 include = ["src", "tests", "examples", "README.md", "CHANGELOG.md", "LICENSE"]
@@ -69,8 +69,8 @@ strict = true
 files = ["src"]
 
 [tool.coverage.run]
-source = ["sopan"]
-omit = ["*/sopan/__main__.py"]  # run in a subprocess by the tests
+source = ["rb_butler"]
+omit = ["*/rb_butler/__main__.py"]  # run in a subprocess by the tests
 branch = true
 
 [tool.coverage.report]

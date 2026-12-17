@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+- Renamed the project from sopan to Butler: distribution `rb-butler`, import package `rb_butler`,
+  command `butler`, default user agent `butler/x.y`, logger `rb_butler`, repository
+  github.com/ryanputraa/rb-butler.
+
 ## [0.1.0] - 2026-12-16
 
 The first release.
@@ -42,11 +48,11 @@ The first release.
 
 ### Command line
 
-- `sopan crawl`: one JSON line per response, resumable with `--state`, graceful on Ctrl-C and
+- `butler crawl`: one JSON line per response, resumable with `--state`, graceful on Ctrl-C and
   SIGTERM, and a summary of the politeness settings before it starts.
-- `sopan robots`: whether URLs are allowed, the crawl-delay, and with `--why` the deciding rule.
-- `sopan sitemap`: URLs from sitemaps, sitemap indexes, gzipped and plain-text sitemaps, paced per
+- `butler robots`: whether URLs are allowed, the crawl-delay, and with `--why` the deciding rule.
+- `butler sitemap`: URLs from sitemaps, sitemap indexes, gzipped and plain-text sitemaps, paced per
   host and checked against each site's robots.txt.
-- `sopan export`: a state file's URLs, states and notes as JSON lines.
+- `butler export`: a state file's URLs, states and notes as JSON lines.
 
-[0.1.0]: https://github.com/ryanputraa/sopan/releases/tag/v0.1.0
+[0.1.0]: https://github.com/ryanputraa/rb-butler/releases/tag/v0.1.0
